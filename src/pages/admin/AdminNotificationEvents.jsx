@@ -9,6 +9,7 @@ import StatusBadge from "../../components/StatusBadge";
 import Topbar from "../../components/Topbar";
 import { formatApiDateTime } from "../../utils/dateTime";
 import { formatTicketCode } from "../../utils/ticketCode";
+import { isCommentRemoved } from "../../utils/comments";
 
 const EVENT_LABELS = {
   CREATED: "Chamado criado",
@@ -43,7 +44,7 @@ function formatTransition(item) {
 }
 
 function eventLabel(item) {
-  if (item.type === "comment") return "Comentário adicionado";
+  if (item.type === "comment") return isCommentRemoved(item) ? "Comentário removido" : "Comentário adicionado";
   return EVENT_LABELS[item.event_type] || "Atualização do chamado";
 }
 
@@ -320,9 +321,10 @@ export default function AdminNotificationEvents() {
                         <div className="admin-event-timeline-head">
                           <strong>{eventLabel(item)}</strong>
                           <time>{formatApiDateTime(item.created_at)}</time>
+                          {item.edited_at && !isCommentRemoved(item) && <small className="comment-edited">Editado</small>}
                         </div>
                         {item.type === "comment" ? (
-                          <p>{item.content}</p>
+                          <p>{isCommentRemoved(item) ? "Comentário removido" : item.content}</p>
                         ) : (
                           <p>
                             {item.author?.name || "Sistema"}

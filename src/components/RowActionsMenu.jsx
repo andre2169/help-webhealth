@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { createPortal } from "react-dom";
 import { EllipsisVertical } from "lucide-react";
 
-export default function RowActionsMenu({ label, items, disabled = false }) {
+export default function RowActionsMenu({ label, items, disabled = false, boundaryRef }) {
   const id = useId();
   const trigger = useRef(null);
   const menu = useRef(null);
@@ -19,6 +19,11 @@ export default function RowActionsMenu({ label, items, disabled = false }) {
     if (!trigger.current || !menu.current) return;
     const anchor = trigger.current.getBoundingClientRect();
     const bounds = menu.current.getBoundingClientRect();
+    const boundary = boundaryRef?.current?.getBoundingClientRect();
+    if (boundary && (anchor.bottom <= boundary.top || anchor.top >= boundary.bottom)) {
+      setOpen(false);
+      return;
+    }
     const viewport = window.visualViewport;
     const leftEdge = (viewport?.offsetLeft || 0) + 8;
     const topEdge = (viewport?.offsetTop || 0) + 8;
@@ -30,7 +35,7 @@ export default function RowActionsMenu({ label, items, disabled = false }) {
       top: Math.max(topEdge, anchor.bottom + 6 + bounds.height <= bottomEdge
         ? anchor.bottom + 6 : Math.min(anchor.top - bounds.height - 6, bottomEdge - bounds.height)),
     });
-  }, []);
+  }, [boundaryRef]);
 
   useLayoutEffect(() => {
     if (!open) return;

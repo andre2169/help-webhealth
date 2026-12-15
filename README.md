@@ -1,6 +1,6 @@
 # HELP WEB HEALTH Web
 
-Codigo-fonte, testes e configuracao local da interface. Requer Node.js 22.12 ou
+Codigo-fonte, testes e configuracao local da interface. Requer Node.js 22.13 ou
 superior e a API do projeto. Nao depende de um provedor de hospedagem. Os ZIPs
 da Shard sao pacotes separados; `.env` real, dependencias instaladas, dados
 locais e resultados dos testes nao devem ser enviados ao GitHub.
@@ -120,6 +120,24 @@ Nao existe conexao do frontend com SQLite, arquivo `.db`, SQLAlchemy ou qualquer
 ```text
 Navegador -> Frontend React -> API FastAPI -> SQLAlchemy ORM -> Banco SQLite/PostgreSQL
 ```
+
+## Comentarios dos chamados
+
+O menu de tres pontos permite editar ou excluir os proprios comentarios.
+Administradores podem excluir comentarios de outras pessoas, mas nao editar
+o texto delas. As permissoes sao devolvidas pela API e conferidas novamente
+no servidor; esconder uma acao no navegador nao substitui a autorizacao.
+
+A edicao preserva a data original e mostra a identificacao Editado. A exclusao
+exige confirmacao e mantem um marcador Comentario removido no historico,
+sem devolver seu texto na API. Chamados fechados, cancelados ou arquivados
+permanecem somente para leitura. Tecnicos precisam continuar atribuidos ao
+chamado para modificar um comentario, mesmo que tenham escrito o texto.
+
+Criacao e edicao usam o mesmo limite de 250 caracteres. Falhas mantem o
+rascunho aberto; uma versao desatualizada recebe 409 e exige reabrir o
+comentario atualizado, sem sobrescrever alteracoes de outra sessao. A recarga
+do historico preserva a lista visivel e descarta respostas de outro chamado.
 
 ## Perfis na interface
 
@@ -330,6 +348,11 @@ O filtro atual aparece ao lado do titulo da area de filtros, inclusive quando
 recolhida, sem um indicador separado entre as metricas. Os testes tambem
 cobrem tablets em retrato/paisagem, navegador e PWA emulado, os tres perfis,
 os dois temas, troca de status, limpeza e persistencia apos recarregar.
+`npm run test:comments` verifica edicao, exclusao, permissao, confirmacao,
+conflito de versao, falhas e encaixe do mini chat em celular, tablet e desktop.
+Os testes usam API simulada, exigem Edge (ou UI_TEST_BROWSER=chrome) e podem
+servir um build isolado por UI_TEST_SERVE_DIST/UI_TEST_BASE_URL.
+
 `npm run test:pwa` testa ativacao, exclusao de dados da API e shell offline
 com service worker real no navegador e build servido na porta 5173.
 Feche outro frontend nessa porta antes desta verificacao isolada.
@@ -343,6 +366,25 @@ O cache PWA v4 exclui explicitamente `/api/` e `/health`, armazena apenas
 HTML como shell de navegacao e aguarda as gravacoes durante o evento.
 Atualizacao de cache nao substitui testes no Safari/iPhone real nem
 dispensa HTTPS, cookies seguros e configuracao correta do backend.
+
+## Confirmacao do email de cadastro
+
+A confirmacao fica no Perfil (`/perfil`) para contas com email ainda nao
+verificado. O botao **Reenviar codigo** permanece disponivel depois dos 15
+minutos de validade; um novo envio invalida os codigos anteriores. A API
+controla o intervalo entre envios, inclusive apos recarregar a pagina. A tela
+respeita o `Retry-After` quando recebe 429, impede cliques duplicados e atualiza
+os prazos pelo relogio real ao retornar ao navegador/PWA. Falhas de envio nao
+apagam o codigo digitado. Em producao, o SMTP deve estar configurado.
+
+`npm run test:verification` testa esse fluxo com dados simulados, sem enviar
+emails. Para testar o build com um servidor temporario gerenciado pelo teste:
+
+```powershell
+$env:UI_TEST_SERVE_DIST = "dist"
+$env:UI_TEST_BASE_URL = "http://localhost:5183"
+npm run test:verification
+```
 
 ## Rodape e contatos de suporte
 

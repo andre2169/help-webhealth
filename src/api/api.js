@@ -369,7 +369,14 @@ export async function requestEmailVerification() {
     credentials: "include",
     headers: getAuthHeaders(),
   });
-  return handle(response);
+  try {
+    return await handle(response);
+  } catch (error) {
+    error.status = response.status;
+    const retryAfter = Number(response.headers.get("Retry-After"));
+    error.retryAfterSeconds = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.ceil(retryAfter) : 0;
+    throw error;
+  }
 }
 
 export async function confirmEmailVerification({ code }) {
@@ -595,6 +602,40 @@ export async function createComment(ticketId, content) {
   const data = await handle(response);
   clearApiGetCache();
   return data;
+}
+
+export async function updateComment(ticketId, commentId, content, version) {
+  const response = await fetch(`${API_URL}/tickets/${ticketId}/comments/${commentId}`, {
+    method: "PATCH",
+    credentials: "include",
+    headers: getAuthHeaders(),
+    body: JSON.stringify({ content, version }),
+  });
+  try {
+    const data = await handle(response);
+    clearApiGetCache();
+    return data;
+  } catch (error) {
+    error.status = response.status;
+    throw error;
+  }
+}
+
+export async function deleteComment(ticketId, commentId, version) {
+  const params = new URLSearchParams({ version });
+  const response = await fetch(`${API_URL}/tickets/${ticketId}/comments/${commentId}?${params}`, {
+    method: "DELETE",
+    credentials: "include",
+    headers: getAuthHeaders(),
+  });
+  try {
+    const data = await handle(response);
+    clearApiGetCache();
+    return data;
+  } catch (error) {
+    error.status = response.status;
+    throw error;
+  }
 }
 
 /* ---------- Notificações ---------- */

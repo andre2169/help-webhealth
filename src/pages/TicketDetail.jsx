@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Pencil, Trash2 } from "lucide-react";
 import {
   assignTicket,
   adminRestoreDeletedTicket,
   closeTicket,
   cancelTicket,
   createComment,
+  deleteComment,
   deleteTicket,
   getTicketById,
   getDeletedTicketById,
@@ -13,6 +15,7 @@ import {
   getTicketTimeline,
   reopenTicket,
   resolveTicket,
+  updateComment,
 } from "../api/api";
 import Icon from "../components/Icon";
 import ImageLightbox from "../components/ImageLightbox";
@@ -20,10 +23,12 @@ import StatusBadge from "../components/StatusBadge";
 import SlaCountdown from "../components/SlaCountdown";
 import Topbar from "../components/Topbar";
 import UserAvatar from "../components/UserAvatar";
+import RowActionsMenu from "../components/RowActionsMenu";
+import TicketCommentDialog from "../components/TicketCommentDialog";
 import { useAuth } from "../context/AuthContext";
 import { formatApiDateTime } from "../utils/dateTime";
 import { formatTicketCode } from "../utils/ticketCode";
-import { validateLongText } from "../utils/validation";
+import { COMMENT_LIMIT, getCommentCapabilities, isCommentRemoved, validateCommentContent } from "../utils/comments";
 
 const EVENT_LABELS = {
   CREATED: "Chamado criado",
@@ -64,8 +69,6 @@ const ROLE_LABELS = {
   admin: "Administrador",
 };
 
-const COMMENT_LIMIT = 250;
-
 export default function TicketDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -78,27 +81,40 @@ export default function TicketDetail() {
   const [timeline, setTimeline] = useState([]);
   const [loading, setLoading] = useState(true);
   const [timelineLoading, setTimelineLoading] = useState(false);
+  const [timelineError, setTimelineError] = useState("");
   const [error, setError] = useState("");
   const [actionError, setActionError] = useState("");
   const [actionLoading, setActionLoading] = useState(false);
   const [comment, setComment] = useState("");
   const [commentError, setCommentError] = useState("");
   const [postingComment, setPostingComment] = useState(false);
+  const [commentAction, setCommentAction] = useState(null);
+  const [commentActionError, setCommentActionError] = useState("");
+  const [savingComment, setSavingComment] = useState(false);
+  const [commentFeedback, setCommentFeedback] = useState("");
   const [notice, setNotice] = useState(location.state?.notice || "");
   const [viewerIndex, setViewerIndex] = useState(null);
   const actionBusy = useRef(false);
+  const commentBusy = useRef(false);
+  const timelineRequest = useRef(0);
+  const pageScope = useRef(0);
+  const timelineRegion = useRef(null);
 
   const loadTimeline = useCallback(async () => {
+    const request = ++timelineRequest.current;
     setTimelineLoading(true);
+    setTimelineError("");
     try {
       const items = isArchived
         ? await getDeletedTicketTimeline(id)
         : await getTicketTimeline(id);
+      if (request !== timelineRequest.current) return;
+      if (!Array.isArray(items)) throw new Error("Não foi possível carregar o histórico do chamado.");
       setTimeline(items);
     } catch (err) {
-      setError(err.message);
+      if (request === timelineRequest.current) setTimelineError(err.message);
     } finally {
-      setTimelineLoading(false);
+      if (request === timelineRequest.current) setTimelineLoading(false);
     }
   }, [id, isArchived]);
 
@@ -108,6 +124,15 @@ export default function TicketDetail() {
     setError("");
     setTicket(null);
     setTimeline([]);
+    setTimelineError("");
+    setComment("");
+    setCommentError("");
+    setCommentAction(null);
+    setCommentActionError("");
+    setCommentFeedback("");
+    setPostingComment(false);
+    setSavingComment(false);
+    commentBusy.current = false;
 
     const getTicket = isArchived ? getDeletedTicketById : getTicketById;
     getTicket(id)
@@ -125,6 +150,8 @@ export default function TicketDetail() {
 
     return () => {
       active = false;
+      pageScope.current += 1;
+      timelineRequest.current += 1;
     };
   }, [id, isArchived]);
 
@@ -141,7 +168,6 @@ export default function TicketDetail() {
     try {
       const updated = await action();
       setTicket(updated);
-      await loadTimeline();
     } catch (err) {
       setActionError(err.message);
     } finally {
@@ -152,28 +178,88 @@ export default function TicketDetail() {
 
   async function handleComment(event) {
     event.preventDefault();
+    if (commentBusy.current || !canComment) return;
     setCommentError("");
+    setCommentFeedback("");
 
     let cleanedComment;
     try {
-      cleanedComment = validateLongText(comment, "Comentário", {
-        required: true,
-        maxLength: COMMENT_LIMIT,
-      });
+      cleanedComment = validateCommentContent(comment);
     } catch (err) {
       setCommentError(err.message);
       return;
     }
 
+    const scope = pageScope.current;
+    commentBusy.current = true;
     setPostingComment(true);
     try {
-      await createComment(id, cleanedComment);
+      const created = await createComment(id, cleanedComment);
+      if (scope !== pageScope.current) return;
+      setTimeline(items => items.some(item => item.type === "comment" && item.id === created.id)
+        ? items : [...items, { ...created, type: "comment", author: user }]);
       setComment("");
       await loadTimeline();
     } catch (err) {
-      setCommentError(err.message);
+      if (scope === pageScope.current) setCommentError(err.message);
     } finally {
-      setPostingComment(false);
+      if (scope === pageScope.current) {
+        commentBusy.current = false;
+        setPostingComment(false);
+      }
+    }
+  }
+
+  function openCommentAction(item, mode) {
+    if (savingComment || postingComment || actionLoading) return;
+    const capabilities = getCommentCapabilities(item, commentsReadOnly);
+    if (mode === "edit" ? !capabilities.canEdit : !capabilities.canDelete) return;
+    setCommentAction({ item, mode });
+    setCommentActionError("");
+    setCommentFeedback("");
+  }
+
+  async function confirmCommentAction(content) {
+    if (!commentAction || commentBusy.current || commentsReadOnly) return;
+    const { item, mode } = commentAction;
+    const capabilities = getCommentCapabilities(item, commentsReadOnly);
+    if (mode === "edit" ? !capabilities.canEdit : !capabilities.canDelete) return;
+    let cleaned;
+    if (mode === "edit") {
+      try {
+        cleaned = validateCommentContent(content);
+      } catch (err) {
+        setCommentActionError(err.message);
+        return;
+      }
+    }
+    const scope = pageScope.current;
+    commentBusy.current = true;
+    setSavingComment(true);
+    setCommentActionError("");
+    try {
+      const updated = mode === "edit"
+        ? await updateComment(id, item.id, cleaned, item.version)
+        : await deleteComment(id, item.id, item.version);
+      if (scope !== pageScope.current) return;
+      setTimeline(items => items.map(entry => entry.type === "comment" && entry.id === item.id
+        ? mode === "edit" ? { ...entry, ...updated }
+          : { ...entry, content: null, is_deleted: true, can_edit: false, can_delete: false }
+        : entry));
+      setCommentAction(null);
+      setCommentFeedback(mode === "edit" ? "Comentário atualizado." : "Comentário removido.");
+      await loadTimeline();
+    } catch (err) {
+      if (scope !== pageScope.current) return;
+      setCommentActionError(err.status === 409
+        ? `${err.message} Feche esta janela e abra novamente o comentário atualizado antes de tentar outra vez.`
+        : err.message);
+      if ([403, 404, 409].includes(err.status)) await loadTimeline();
+    } finally {
+      if (scope === pageScope.current) {
+        commentBusy.current = false;
+        setSavingComment(false);
+      }
     }
   }
 
@@ -282,6 +368,9 @@ export default function TicketDetail() {
   const ticketsHref = location.state?.returnTo || (isArchived ? "/tickets?status=deleted" : "/tickets");
   const isOwner = ticket.user_id === user?.id;
   const isAssignedTechnician = ticket.technician_id === user?.id;
+  const commentsReadOnly = isArchived || Boolean(ticket.deleted_at) || ["closed", "cancelled"].includes(ticket.status);
+  const canComment = !commentsReadOnly && (role === "admin" || (role === "user" && isOwner)
+    || (role === "technician" && isAssignedTechnician));
 
   const canAssign =
     !isArchived && (role === "technician" || role === "admin") &&
@@ -408,48 +497,70 @@ export default function TicketDetail() {
               </h4>
 
               {timelineLoading && <p className="loading-line">Carregando histórico...</p>}
+              {timelineError && <div className="comment-history-error" role="alert">
+                <p className="error">{timelineError}</p>
+                <button type="button" className="secondary small" disabled={timelineLoading} onClick={loadTimeline}>
+                  <Icon name="refresh" size={16} /> Atualizar histórico
+                </button>
+              </div>}
+              {commentFeedback && <p className="comment-feedback" role="status">{commentFeedback}</p>}
 
-              {!timelineLoading && (
-                <div className="timeline" tabIndex={0} role="region" aria-label="Histórico e comentários do chamado">
+                <div ref={timelineRegion} className="timeline" tabIndex={0} role="region"
+                  aria-busy={timelineLoading} aria-label="Histórico e comentários do chamado">
                   {timeline.map((item) => {
                     const author = item.author || {};
                     const authorName = author.name || "Sistema";
                     const authorRole = ROLE_LABELS[author.role] || author.role || "sistema";
+                    const removed = isCommentRemoved(item);
+                    const capabilities = getCommentCapabilities(item, commentsReadOnly);
+                    const menuItems = [
+                      ...(capabilities.canEdit ? [{ label: "Editar", icon: <Pencil size={16} />, onSelect: () => openCommentAction(item, "edit") }] : []),
+                      ...(capabilities.canDelete ? [{ label: "Excluir", icon: <Trash2 size={16} />, danger: true, onSelect: () => openCommentAction(item, "delete") }] : []),
+                    ];
 
                     return (
                       <div
                         key={`${item.type}-${item.id}`}
-                        className={`timeline-item${item.type === "comment" ? " is-comment" : ` event-kind-${String(item.event_type || "").toLowerCase()}`}`}
+                        className={`timeline-item${item.type === "comment" ? ` is-comment${removed ? " is-removed" : ""}` : ` event-kind-${String(item.event_type || "").toLowerCase()}`}`}
                       >
                         <UserAvatar user={author} name={authorName} size={36} className="timeline-avatar" />
                         <div className="timeline-card">
-                          <div className="timeline-head">
+                          <div className={`timeline-head${item.type === "comment" ? " timeline-comment-head" : ""}`}>
+                            <div className="timeline-entry-heading">
                             <strong>
                               {item.type === "comment"
                                 ? `${authorName} comentou`
                                 : EVENT_LABELS[item.event_type] || item.event_type}
                             </strong>
-                            <time>{formatApiDateTime(item.created_at)}</time>
+                              <div className="timeline-entry-meta">
+                                <time dateTime={item.created_at}>{formatApiDateTime(item.created_at)}</time>
+                                {item.edited_at && !removed && <span className="comment-edited" title={`Editado em ${formatApiDateTime(item.edited_at)}`}>Editado</span>}
+                              </div>
+                            </div>
+                            {menuItems.length > 0 && <RowActionsMenu label={`Ações do comentário de ${authorName}`}
+                              items={menuItems} boundaryRef={timelineRegion}
+                              disabled={savingComment || postingComment || actionLoading} />}
                           </div>
                           {item.type === "event" ? (
                             <div className="timeline-body">
                               por {authorName} ({authorRole})
                             </div>
                           ) : (
-                            <div className="timeline-body">{item.content}</div>
+                            <div className={`timeline-body${removed ? " comment-removed" : ""}`}>
+                              {removed ? <><Trash2 size={14} aria-hidden="true" /> Comentário removido</> : item.content}
+                            </div>
                           )}
                         </div>
                       </div>
                     );
                   })}
 
-                  {timeline.length === 0 && (
+                  {timeline.length === 0 && !timelineLoading && !timelineError && (
                     <p className="loading-line">Sem eventos registrados ainda.</p>
                   )}
                 </div>
-              )}
 
-              {!isArchived && <form className="comment-form" onSubmit={handleComment}>
+              {canComment && <form className="comment-form" onSubmit={handleComment}>
                 <div className="comment-composer">
                   <UserAvatar user={user} size={38} className="comment-avatar" />
                   <div className="comment-composer-body">
@@ -464,6 +575,7 @@ export default function TicketDetail() {
                       placeholder="Escreva uma atualização ou pergunta sobre o chamado"
                       rows="3"
                       maxLength={COMMENT_LIMIT}
+                      disabled={postingComment || savingComment || actionLoading}
                     />
                     <p id="ticket-comment-counter" className={comment.length >= COMMENT_LIMIT * 0.9 ? "field-counter is-warning" : "field-counter"}>
                       {comment.length}/{COMMENT_LIMIT}
@@ -472,7 +584,7 @@ export default function TicketDetail() {
                     <button
                       type="submit"
                       className="secondary"
-                      disabled={postingComment || !comment.trim()}
+                      disabled={postingComment || savingComment || actionLoading || !comment.trim()}
                       style={{ alignSelf: "flex-start" }}
                     >
                       <Icon name="message" />
@@ -602,6 +714,13 @@ export default function TicketDetail() {
           </div>
         </div>
       </main>
+
+      {commentAction && !commentsReadOnly && (
+        <TicketCommentDialog key={`${commentAction.item.id}-${commentAction.mode}-${commentAction.item.version}`}
+          item={commentAction.item} mode={commentAction.mode} busy={savingComment} error={commentActionError}
+          returnFocusRef={timelineRegion} onClose={() => { if (!commentBusy.current) setCommentAction(null); }}
+          onConfirm={confirmCommentAction} />
+      )}
 
       {viewerIndex !== null && (
         <ImageLightbox

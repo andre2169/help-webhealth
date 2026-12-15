@@ -9,6 +9,8 @@
     "lint": "eslint .",
     "test": "node --test tests/*.test.js",
     "test:ui": "node tests/browser/regression.cjs",
+    "test:comments": "node tests/browser/comment-actions.cjs",
+    "test:verification": "node tests/browser/email-verification.cjs",
     "test:pwa": "node tests/browser/pwa-security.cjs",
     "check": "npm run lint && npm test && npm run build",
     "preview": "vite preview",

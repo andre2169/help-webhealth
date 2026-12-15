@@ -121,6 +121,8 @@ export default function Profile() {
   const [verifyBusy, setVerifyBusy] = useState(false);
   const [verifyMessage, setVerifyMessage] = useState("");
   const [verifyError, setVerifyError] = useState("");
+  const verifyLock = useRef(false);
+  const [verifyDeadlines, setVerifyDeadlines] = useState({ expiresAt: 0, resendAt: 0 });
   const [recoveryRemaining, setRecoveryRemaining] = useState(null);
   const [recoveryPassword, setRecoveryPassword] = useState("");
   const [recoveryCodes, setRecoveryCodes] = useState([]);
@@ -172,15 +174,21 @@ export default function Profile() {
   }, [passwordAwaitingCode, passwordTimeLeft, passwordResendLeft]);
 
   useEffect(() => {
-    if (!verifyAwaitingCode || (verifyTimeLeft <= 0 && verifyResendLeft <= 0)) return undefined;
-
-    const timer = window.setInterval(() => {
-      setVerifyTimeLeft((current) => Math.max(0, current - 1));
-      setVerifyResendLeft((current) => Math.max(0, current - 1));
-    }, 1000);
-
-    return () => window.clearInterval(timer);
-  }, [verifyAwaitingCode, verifyTimeLeft, verifyResendLeft]);
+    if (!verifyDeadlines.expiresAt && !verifyDeadlines.resendAt) return undefined;
+    const updateTimers = () => {
+      const now = Date.now();
+      setVerifyTimeLeft(Math.max(0, Math.ceil((verifyDeadlines.expiresAt - now) / 1000)));
+      setVerifyResendLeft(Math.max(0, Math.ceil((verifyDeadlines.resendAt - now) / 1000)));
+    };
+    const timer = window.setInterval(updateTimers, 1000);
+    window.addEventListener("focus", updateTimers);
+    document.addEventListener("visibilitychange", updateTimers);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", updateTimers);
+      document.removeEventListener("visibilitychange", updateTimers);
+    };
+  }, [verifyDeadlines]);
 
   async function saveProfile(event) {
     event.preventDefault();
@@ -386,31 +394,56 @@ export default function Profile() {
   }
 
   async function requestVerifyEmailCode() {
+    if (verifyLock.current || Date.now() < verifyDeadlines.resendAt) return;
+    verifyLock.current = true;
     setVerifyError("");
     setVerifyMessage("");
     setVerifyBusy(true);
     try {
       const result = await requestEmailVerification();
+      if (result.status === "ok") {
+        await refreshUser();
+        return;
+      }
+      const expiresIn = secondsFromVerification(result);
+      const resendIn = resendSecondsFromVerification(result);
       setVerifyAwaitingCode(true);
       setVerifyCode("");
-      setVerifyTimeLeft(secondsFromVerification(result));
-      setVerifyResendLeft(resendSecondsFromVerification(result));
-      setVerifyMessage(verificationMessage(result, "Código enviado para confirmar seu email."));
+      setVerifyTimeLeft(expiresIn);
+      setVerifyResendLeft(resendIn);
+      setVerifyDeadlines({ expiresAt: Date.now() + expiresIn * 1000, resendAt: Date.now() + resendIn * 1000 });
+      if (result.delivery === "unavailable") {
+        setVerifyError(result.message || "Não foi possível enviar o código. Tente novamente mais tarde ou contate o suporte.");
+      } else {
+        setVerifyMessage(verificationMessage(result, "Código enviado para confirmar seu email."));
+      }
     } catch (err) {
+      if (err.status === 429) {
+        const wait = err.retryAfterSeconds || DEFAULT_RESEND_SECONDS;
+        setVerifyResendLeft(wait);
+        setVerifyDeadlines((current) => ({ ...current, resendAt: Date.now() + wait * 1000 }));
+      }
       setVerifyError(err.message);
     } finally {
+      verifyLock.current = false;
       setVerifyBusy(false);
     }
   }
 
   async function confirmVerifyEmailCode(event) {
     event.preventDefault();
+    if (verifyLock.current) return;
     setVerifyError("");
     setVerifyMessage("");
     if (verifyCode.length !== 6) {
       setVerifyError("Digite os 6 números do código recebido por email.");
       return;
     }
+    if (verifyDeadlines.expiresAt && Date.now() >= verifyDeadlines.expiresAt) {
+      setVerifyError("O código expirou. Clique em Reenviar código para receber um novo.");
+      return;
+    }
+    verifyLock.current = true;
     setVerifyBusy(true);
     try {
       await confirmEmailVerification({ code: verifyCode });
@@ -418,11 +451,13 @@ export default function Profile() {
       setVerifyCode("");
       setVerifyTimeLeft(0);
       setVerifyResendLeft(0);
+      setVerifyDeadlines({ expiresAt: 0, resendAt: 0 });
       await refreshUser();
       setVerifyMessage("Email confirmado. Agora você pode abrir chamados.");
     } catch (err) {
       setVerifyError(err.message);
     } finally {
+      verifyLock.current = false;
       setVerifyBusy(false);
     }
   }
@@ -512,9 +547,9 @@ export default function Profile() {
         </div>
 
         {user && !user.email_verified && (
-          <form className="panel email-verification-panel" onSubmit={confirmVerifyEmailCode}>
+          <form className="panel email-verification-panel" aria-labelledby="email-verification-title" onSubmit={confirmVerifyEmailCode}>
             <div>
-              <h3>
+              <h3 id="email-verification-title">
                 <Icon name="shield" />
                 Confirmar email
               </h3>
@@ -529,10 +564,10 @@ export default function Profile() {
                   Se o código já chegou, digite abaixo. Se não recebeu ou expirou, envie um novo código.
                 </p>
               )}
-              {verifyAwaitingCode && (
+              {(verifyAwaitingCode || verifyResendLeft > 0) && (
                 <div className={`code-timer ${verifyTimeLeft <= 60 ? "is-ending" : ""}`}>
                   <Icon name="clock" />
-                  <span>{verifyTimeLeft > 0 ? `Expira em ${formatTimer(verifyTimeLeft)}` : "Código expirado"}</span>
+                  {verifyAwaitingCode && <span>{verifyTimeLeft > 0 ? `Expira em ${formatTimer(verifyTimeLeft)}` : "Código expirado. Solicite um novo código."}</span>}
                   <span className="resend-hint">
                     {verifyResendLeft > 0 ? `Reenvio em ${formatTimer(verifyResendLeft)}` : "Reenvio liberado"}
                   </span>
@@ -551,12 +586,13 @@ export default function Profile() {
                   }}
                   placeholder="000000"
                   autoComplete="one-time-code"
+                  disabled={verifyBusy}
                   required
                 />
                 <button
                   type="submit"
                   className="secondary"
-                  disabled={verifyBusy || verifyCode.length !== 6}
+                  disabled={verifyBusy || verifyCode.length !== 6 || (verifyAwaitingCode && verifyTimeLeft <= 0)}
                 >
                   <Icon name="check" />
                   Confirmar
@@ -565,16 +601,16 @@ export default function Profile() {
                   type="button"
                   className="ghost"
                   onClick={requestVerifyEmailCode}
-                  disabled={verifyBusy || (verifyAwaitingCode && verifyResendLeft > 0)}
+                  disabled={verifyBusy || verifyResendLeft > 0}
                 >
-                  <Icon name={verifyAwaitingCode ? "refresh" : "mail"} />
-                  {verifyBusy ? "Enviando..." : verifyAwaitingCode ? "Reenviar" : "Enviar código"}
+                  <Icon name="refresh" />
+                  {verifyBusy ? "Processando..." : "Reenviar código"}
                 </button>
               </div>
             </div>
 
-            {verifyError && <p className="error compact-feedback">{verifyError}</p>}
-            {verifyMessage && <p className="success compact-feedback">{verifyMessage}</p>}
+            {verifyError && <p className="error compact-feedback" role="alert">{verifyError}</p>}
+            {verifyMessage && <p className="success compact-feedback" role="status">{verifyMessage}</p>}
           </form>
         )}
 
